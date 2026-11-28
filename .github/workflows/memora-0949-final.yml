@@ -14,7 +14,7 @@ concurrency:
 jobs:
   verify-and-package:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
       - name: Reconstruct exact cumulative Android project
@@ -56,6 +56,22 @@ jobs:
           set -euo pipefail
           chmod +x gradlew
           ./gradlew --no-daemon --max-workers=2 --stacktrace :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest
+      - name: Configure emulator CPU acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -c /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo chmod 666 /dev/kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ] && "$ANDROID_HOME/emulator/emulator" -accel-check; then
+            echo "Hardware acceleration available"
+          else
+            echo "KVM unavailable; explicitly enable emulator software CPU fallback"
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+          fi
       - name: Android integration, migration, backup ledger and 100k stress test
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -63,8 +79,16 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
+          disable-linux-hw-accel: auto
+          emulator-boot-timeout: 1800
+          cores: 2
+          ram-size: 2048M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             cd "$PROJECT_DIR"
+            set -e
+            adb shell getprop sys.boot_completed | tr -d '\r' | grep -qx 1
+            adb devices -l > "$GITHUB_WORKSPACE/final-evidence/emulator-devices.txt"
             ./gradlew --no-daemon --max-workers=2 --stacktrace :app:connectedDebugAndroidTest
             adb logcat -d -s MemoryTreeScale:I > "$GITHUB_WORKSPACE/final-evidence/scale-log.txt"
       - name: Collect verified APK and source package
