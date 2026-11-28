@@ -1,0 +1,45 @@
+name: Memora 0.9.49 Prepare Source ZIP (NO BUILD)
+on:
+  push:
+    branches: [memora-0949-prepared]
+    paths:
+      - '.github/workflows/memora-0949-prepare.yml'
+permissions:
+  contents: write
+concurrency:
+  group: memora-0949-source-preparation
+  cancel-in-progress: false
+jobs:
+  package-source-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble all five source overlays and verify archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/prepare_memora_0949.py
+          sha256sum -c Memora_0.9.49_GitHub.zip.sha256
+          unzip -tq Memora_0.9.49_GitHub.zip
+          bash -n tools/run_memora_0949_android_tests.sh
+          ruby -e 'require "yaml"; x=YAML.load_file(ARGV.fetch(0)); abort "Invalid jobs" unless x.is_a?(Hash) && x["jobs"].is_a?(Hash)' .github/workflows/memora-0949-prepared-build.yml
+      - name: Save prepared files on isolated branch (no build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Memora_0.9.49_GitHub.zip Memora_0.9.49_GitHub.zip.sha256 memora-0949-final.yml PREPARATION-REPORT.md
+          git commit -m "Prepare self-contained Memora 0.9.49 ZIP and manual build YML"
+          git push origin HEAD:memora-0949-prepared
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Memora-0.9.49-prepared-source-and-yml
+          path: |
+            Memora_0.9.49_GitHub.zip
+            Memora_0.9.49_GitHub.zip.sha256
+            memora-0949-final.yml
+            PREPARATION-REPORT.md
+          if-no-files-found: error
+          retention-days: 90

@@ -1,0 +1,124 @@
+name: Memora 0.9.49 Prepared ZIP Build
+on:
+  push:
+    branches: [memora-0949-prepared]
+    paths:
+      - 'build-control/START-0949'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: memora-0949-prepared-build
+  cancel-in-progress: true
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract prepared source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c Memora_0.9.49_GitHub.zip.sha256
+          unzip -tq Memora_0.9.49_GitHub.zip
+          PROJECT="$RUNNER_TEMP/memora_0949_prepared"
+          mkdir -p "$PROJECT"
+          unzip -q Memora_0.9.49_GitHub.zip -d "$PROJECT"
+          test -f "$PROJECT/gradlew"
+          test -f "$PROJECT/settings.gradle.kts"
+          test -f "$PROJECT/gradle/wrapper/gradle-wrapper.jar"
+          test -f "$PROJECT/tools/run_memora_0949_android_tests.sh"
+          (cd "$PROJECT" && sha256sum -c SOURCE-SHA256SUMS.txt)
+          grep -q 'versionName = "0.9.49"' "$PROJECT/app/build.gradle.kts"
+          grep -q 'versionCode = 70' "$PROJECT/app/build.gradle.kts"
+          grep -q 'version = 11,' "$PROJECT/app/src/main/java/com/memora/app/data/local/AppDatabase.kt"
+          chmod +x "$PROJECT/gradlew"
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+          mkdir -p "$GITHUB_WORKSPACE/final-evidence"
+          cp "$PROJECT/docs/tree/AUDIT.md" final-evidence/AUDIT.md
+          cp "$PROJECT/SOURCE-SHA256SUMS.txt" final-evidence/source-sha256.txt
+          git rev-parse HEAD > final-evidence/commit.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Full Kotlin Room build, unit regression and lint
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 --stacktrace :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest
+      - name: Configure emulator CPU acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -c /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules || true
+            sudo udevadm trigger --name-match=kvm || true
+            sudo chmod 666 /dev/kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ] && "$ANDROID_HOME/emulator/emulator" -accel-check; then
+            echo "Hardware acceleration available"
+          else
+            echo "KVM unavailable; explicitly enable emulator software CPU fallback"
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+          fi
+      - name: Android integration, migration, backup ledger and 100k stress test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          disable-linux-hw-accel: auto
+          emulator-boot-timeout: 1800
+          cores: 2
+          ram-size: 2048M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          # This action launches every script line in a separate shell. Keep one absolute command.
+          script: bash "$PROJECT_DIR/tools/run_memora_0949_android_tests.sh"
+      - name: Collect verified APK and source package
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/final-package"
+          mkdir -p "$OUT"
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          cp "$APK" "$OUT/Memora_0.9.49_debug.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" > final-evidence/apk-signature.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" > final-evidence/apk-badging.txt
+          grep -q "name='com.memora.app.debug'" final-evidence/apk-badging.txt
+          grep -q "versionCode='70'" final-evidence/apk-badging.txt
+          cp Memora_0.9.49_GitHub.zip "$OUT/"
+          cp .github/workflows/memora-0949-prepared-build.yml "$OUT/memora-0949-final.yml"
+          cp "$PROJECT_DIR/docs/tree/AUDIT.md" "$OUT/AUDIT.md"
+          (cd "$OUT" && sha256sum Memora_0.9.49_debug.apk Memora_0.9.49_GitHub.zip memora-0949-final.yml > SHA256SUMS.txt)
+      - name: Upload verified APK, ZIP, YML and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: Memora-0.9.49-verified-package
+          path: final-package/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Upload evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Memora-0.9.49-final-verification
+          path: |
+            final-evidence/
+            ${{ env.PROJECT_DIR }}/app/build/test-results/**
+            ${{ env.PROJECT_DIR }}/app/build/outputs/androidTest-results/**
+            ${{ env.PROJECT_DIR }}/app/build/reports/lint-results-debug.*
+            ${{ env.PROJECT_DIR }}/app/build/generated-room-schemas/**
+          if-no-files-found: warn
+          retention-days: 30
