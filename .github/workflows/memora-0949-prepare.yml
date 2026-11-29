@@ -4,6 +4,7 @@ on:
     branches: [memora-0949-prepared]
     paths:
       - '.github/workflows/memora-0949-prepare.yml'
+      - 'stage5/overlay/**'
 permissions:
   contents: write
 concurrency:
